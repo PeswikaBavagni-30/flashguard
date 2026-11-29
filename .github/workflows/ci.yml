@@ -105,17 +105,19 @@ jobs:
         with: { cluster_name: flashguard }
       - uses: azure/setup-helm@v4
       - name: Platform up (Argo Rollouts, Prometheus, Grafana, Loki, Alloy, flash-sale stack)
-        run: deploy/scripts/cluster-up.sh
+        run: deploy/scripts/cluster-up.sh 2>&1 | tee -a /tmp/e2e.log
       - name: Good release is promoted
-        run: deploy/scripts/release.sh v2
+        run: deploy/scripts/release.sh v2 2>&1 | tee -a /tmp/e2e.log
       - name: Silent business bug is rolled back by the business gate
-        run: deploy/scripts/drill-bad-release.sh silent
+        run: deploy/scripts/drill-bad-release.sh silent 2>&1 | tee -a /tmp/e2e.log
       - name: Latency regression is rolled back by the technical gate
-        run: deploy/scripts/drill-bad-release.sh slow
+        run: deploy/scripts/drill-bad-release.sh slow 2>&1 | tee -a /tmp/e2e.log
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl get pods -A
-          kubectl -n flashsale get rollout,analysisrun -o wide
-          kubectl -n flashsale describe rollout flashsale | tail -40
-          kubectl -n flashsale logs -l app=flashsale --tail=100
+          A=deploy/scripts/annotate.sh
+          tail -40 /tmp/e2e.log | $A "e2e log tail"
+          kubectl get pods -A --no-headers | grep -vE 'Running|Completed' | $A "pods not running" || true
+          kubectl get events -A --field-selector type=Warning --sort-by=.lastTimestamp | tail -25 | $A "warning events" || true
+          kubectl -n flashsale get rollout,analysisrun -o wide 2>&1 | $A "rollout" || true
+          kubectl -n flashsale logs -l app=flashsale --tail=30 2>&1 | $A "app logs" || true
