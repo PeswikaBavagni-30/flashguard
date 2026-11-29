@@ -10,6 +10,7 @@ resources:
   - flashsale.yaml
   - analysis.yaml
   - traffic.yaml
+  - incident-agent.yaml
 configMapGenerator:
   - name: k6-scripts
     files: [steady-traffic.js]

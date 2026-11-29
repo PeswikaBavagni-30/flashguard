@@ -47,19 +47,48 @@ public class SaleService {
     }
 
     /**
-     * Recovery action: overwrite the Redis gate with the authoritative Postgres count. Safe by construction:
-     * a race with in-flight requests can only leave Redis slightly AHEAD (extra DB load), never cause an
-     * oversell, because Postgres re-checks every reservation.
+     * Recovery action: bring the Redis gate back in line with Postgres.
+     *
+     * <p>Overwriting Redis with the Postgres count would race with purchases in flight (token already taken
+     * from Redis, row not yet committed) and leave Redis AHEAD. Instead the persistent drift is measured
+     * over several samples (in-flight purchases only ever make Redis look lower, so the largest sample is
+     * the real drift) and corrected with an atomic INCRBY that cannot cancel concurrent decrements.
      */
     public Map<String, Object> resyncGate(long saleId) {
-        Integer before = gate.peek(saleId);
-        int available = inventory(saleId).available();
-        gate.load(saleId, available);
+        Integer before;
+        try {
+            before = gate.readStrict(saleId).orElse(null);
+        } catch (RuntimeException e) {               // unreachable is not "empty": don't guess, let the caller retry
+            throw new ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "GATE_UNAVAILABLE",
+                    "Redis is not reachable yet: " + e.getMessage());
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("saleId", saleId);
         out.put("redisBefore", before);
-        out.put("redisAfter", available);
+        if (before == null) {                          // key really gone (Redis restarted empty): load, then correct
+            int available = inventory(saleId).available();
+            gate.load(saleId, available);
+            out.put("loaded", available);
+        }
+        int drift = Integer.MIN_VALUE;
+        for (int i = 0; i < 5; i++) {
+            Integer redisNow = gate.peek(saleId);
+            int dbNow = inventory(saleId).available();
+            if (redisNow != null) drift = Math.max(drift, redisNow - dbNow);
+            if (i < 4) sleepQuietly(200);
+        }
+        if (drift != 0 && drift != Integer.MIN_VALUE) gate.adjust(saleId, -drift);
+        out.put("correctedBy", drift == Integer.MIN_VALUE ? 0 : -drift);
+        out.put("redisAfter", gate.peek(saleId));
         return out;
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** After a restart (or a Redis flush) the gate is rebuilt from the database. */

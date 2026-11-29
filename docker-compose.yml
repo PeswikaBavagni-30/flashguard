@@ -1,6 +1,8 @@
 # Local stack: flash-sale service + Postgres + Redis + Kafka (KRaft, no ZooKeeper).
 #   docker compose up -d --build
 #   docker compose --profile loadtest run --rm k6        # flash-sale stampede load test
+name: flashguard
+
 services:
   app:
     build: ./flashsale-service
@@ -14,6 +16,8 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:-admin-dev}
       PAYMENT_LATENCY: ${PAYMENT_LATENCY:-80ms}
       PAYMENT_FAILURE_RATE: ${PAYMENT_FAILURE_RATE:-0.05}
+      CHAOS_ENABLED: ${CHAOS_ENABLED:-false}            # runtime chaos endpoints for the benchmark
+      UNCONFIRMED_AFTER: ${UNCONFIRMED_AFTER:-20s}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -55,6 +59,24 @@ services:
       interval: 5s
       retries: 30
 
+  # Phase 3: watches business invariants, diagnoses incidents, recovers within a risk policy
+  incident-agent:
+    build: ./incident-agent
+    ports: ["8090:8000"]
+    environment:
+      APP_URL: http://app:8080
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-admin-dev}
+      PLATFORM: compose
+      COMPOSE_PROJECT: flashguard
+      AGENT_MODE: ${AGENT_MODE:-auto}                   # auto | approve | dry-run
+      DIAGNOSER: ${DIAGNOSER:-claude}                   # falls back to rules without ANTHROPIC_API_KEY
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock       # restart components through the Docker API
+      - agentdata:/data
+    depends_on:
+      app: { condition: service_healthy }
+
   k6:
     image: grafana/k6:0.54.0
     profiles: ["loadtest"]
@@ -68,3 +90,4 @@ services:
 
 volumes:
   pgdata:
+  agentdata:

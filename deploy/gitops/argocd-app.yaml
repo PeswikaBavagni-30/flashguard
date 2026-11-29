@@ -1,0 +1,20 @@
+# Auto-deploy: Argo CD keeps the cluster in sync with deploy/gitops on main.
+# A new image tag (committed by CI) changes the Rollout, which then runs the canary analysis;
+# a bad version is rolled back by Argo Rollouts even though git says to deploy it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: flashguard
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/PeswikaBavagni-30/flashguard.git
+    targetRevision: main
+    path: deploy/gitops
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: flashsale
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]

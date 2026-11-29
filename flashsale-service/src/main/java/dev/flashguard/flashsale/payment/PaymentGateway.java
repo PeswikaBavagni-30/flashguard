@@ -11,4 +11,11 @@ public interface PaymentGateway {
     }
 
     Result charge(UUID orderId, long amountCents, String userId);
+
+    enum ChargeStatus { SUCCEEDED, FAILED, NOT_FOUND }
+
+    record Lookup(ChargeStatus status, String reference) {}
+
+    /** Provider-side status of the charge for this order (real providers: lookup by idempotency key). */
+    Lookup lookup(UUID orderId);
 }

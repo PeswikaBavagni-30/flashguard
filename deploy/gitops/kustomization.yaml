@@ -1,0 +1,12 @@
+# What Argo CD deploys. CI rewrites the image tags below on every green push to main.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k8s
+images:
+  - name: flashguard/flashsale-service
+    newName: ghcr.io/peswikabavagni-30/flashsale-service
+    newTag: latest
+  - name: flashguard/incident-agent
+    newName: ghcr.io/peswikabavagni-30/incident-agent
+    newTag: latest

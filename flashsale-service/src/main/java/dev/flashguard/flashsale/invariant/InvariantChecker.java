@@ -41,10 +41,13 @@ public class InvariantChecker {
     private final StockGate gate;
     private final JdbcTemplate jdbc;
     private final MeterRegistry registry;
+    private final dev.flashguard.flashsale.config.FlashSaleProperties props;
     private final Map<Long, BusinessHealthReport> latest = new ConcurrentHashMap<>();
     private final Map<Long, Integer> previousDrift = new ConcurrentHashMap<>();
 
-    public InvariantChecker(SaleRepository sales, StockGate gate, JdbcTemplate jdbc, MeterRegistry registry) {
+    public InvariantChecker(SaleRepository sales, StockGate gate, JdbcTemplate jdbc, MeterRegistry registry,
+                            dev.flashguard.flashsale.config.FlashSaleProperties props) {
+        this.props = props;
         this.sales = sales;
         this.gate = gate;
         this.jdbc = jdbc;
@@ -68,9 +71,11 @@ public class InvariantChecker {
                 SELECT
                   COALESCE(SUM(quantity) FILTER (WHERE status IN ('RESERVED','PAYMENT_PENDING')), 0) AS held,
                   COALESCE(SUM(quantity) FILTER (WHERE status IN ('PAID','CONFIRMED')), 0)          AS sold,
-                  COUNT(*) FILTER (WHERE status = 'PAYMENT_PENDING' AND updated_at < now() - interval '2 minutes') AS stuck,
-                  COUNT(*) FILTER (WHERE status = 'PAID' AND paid_at < now() - interval '60 seconds') AS unconfirmed
-                FROM orders WHERE sale_id = ?""", saleId);
+                  COUNT(*) FILTER (WHERE status = 'PAYMENT_PENDING' AND updated_at < now() - make_interval(secs => ?)) AS stuck,
+                  COUNT(*) FILTER (WHERE status = 'PAID' AND paid_at < now() - make_interval(secs => ?)) AS unconfirmed
+                FROM orders WHERE sale_id = ?""",
+                (double) props.invariants().stuckPaymentAfter().toSeconds(),
+                (double) props.invariants().unconfirmedAfter().toSeconds(), saleId);
         int held = ((Number) o.get("held")).intValue();
         int sold = ((Number) o.get("sold")).intValue();
         int stuck = ((Number) o.get("stuck")).intValue();

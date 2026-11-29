@@ -15,6 +15,8 @@ public class SimulatedPaymentGateway implements PaymentGateway {
 
     private volatile Duration latency;
     private volatile double failureRate;
+    /** the simulated provider's own record of completed charges (lost on restart, like an in-flight call) */
+    private final java.util.Map<UUID, Result> charges = new java.util.concurrent.ConcurrentHashMap<>();
 
     public SimulatedPaymentGateway(FlashSaleProperties props) {
         this.latency = props.payment().latency();
@@ -33,10 +35,18 @@ public class SimulatedPaymentGateway implements PaymentGateway {
                 return Result.failed("interrupted");
             }
         }
-        if (ThreadLocalRandom.current().nextDouble() < failureRate) {
-            return Result.failed("card_declined");
-        }
-        return Result.ok("pay_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        Result result = ThreadLocalRandom.current().nextDouble() < failureRate
+                ? Result.failed("card_declined")
+                : Result.ok("pay_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        charges.put(orderId, result);
+        return result;
+    }
+
+    @Override
+    public Lookup lookup(UUID orderId) {
+        Result r = charges.get(orderId);
+        if (r == null) return new Lookup(ChargeStatus.NOT_FOUND, null);
+        return r.success() ? new Lookup(ChargeStatus.SUCCEEDED, r.reference()) : new Lookup(ChargeStatus.FAILED, null);
     }
 
     public void configure(Duration latency, double failureRate) {

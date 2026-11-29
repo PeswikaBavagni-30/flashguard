@@ -6,3 +6,8 @@ target/
 .env
 *.log
 .DS_Store
+
+# incident agent
+incident-agent/.venv/
+__pycache__/
+.pytest_cache/

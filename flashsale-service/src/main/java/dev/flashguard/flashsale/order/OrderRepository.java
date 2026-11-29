@@ -74,6 +74,13 @@ public class OrderRepository {
                 .stream().findFirst();
     }
 
+    /** Orders left in PAYMENT_PENDING (e.g. the instance died between charge and settle). */
+    public List<Order> findStuckPayments(Duration olderThan, int limit) {
+        return jdbc.query("""
+                SELECT * FROM orders WHERE status = 'PAYMENT_PENDING' AND updated_at < now() - make_interval(secs => ?)
+                ORDER BY updated_at LIMIT ?""", ORDER, (double) olderThan.toSeconds(), limit);
+    }
+
     /** Unpaid reservations older than the TTL, locked so only one instance expires each. */
     public List<Order> claimExpired(Duration ttl, int limit) {
         return jdbc.query("""

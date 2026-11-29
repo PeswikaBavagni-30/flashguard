@@ -10,11 +10,20 @@ public record FlashSaleProperties(
         String kafkaTopic,
         Payment payment,
         Jobs jobs,
-        Faults faults) {
+        Faults faults,
+        Invariants invariants,
+        Chaos chaos) {
 
-    public record Payment(Duration latency, double failureRate) {}
+    public record Payment(Duration latency, double failureRate, Duration reconcileAfter) {}
 
-    public record Jobs(Duration outboxRelayInterval, Duration expiryInterval, Duration invariantInterval) {}
+    /** How long an order may sit in PAYMENT_PENDING / PAID before it counts as stuck. */
+    public record Invariants(Duration stuckPaymentAfter, Duration unconfirmedAfter) {}
+
+    /** Runtime chaos endpoints (Phase 3 benchmark). Off unless explicitly enabled. */
+    public record Chaos(boolean enabled) {}
+
+    public record Jobs(Duration outboxRelayInterval, Duration expiryInterval, Duration invariantInterval,
+                       Duration reconcileInterval) {}
 
     /**
      * Deliberate defects used to prove the release pipeline: a canary carrying one of these must be rolled

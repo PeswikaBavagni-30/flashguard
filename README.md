@@ -10,7 +10,7 @@ those failures.
 |---|---|---|
 | **1** | High-concurrency flash-sale backend with business invariants | ✅ **done** |
 | **2** | Kubernetes, CI/CD, Prometheus/Grafana/Loki, canary releases gated on **business** metrics with automated rollback | ✅ **built** |
-| 3 | LLM incident-diagnosis agent, risk-based recovery, chaos benchmark (accuracy, MTTR, false actions) | planned |
+| **3** | Incident agent: evidence → Claude diagnosis → risk-gated recovery → verification; chaos benchmark; GitOps auto-deploy | ✅ **built** |
 
 ---
 
@@ -80,7 +80,7 @@ Report API: `GET /api/admin/business-health` (header `X-Admin-Token`). Recovery:
 rebuilds the Redis gate from Postgres (a race can only leave Redis slightly ahead, never cause an oversell).
 
 ### Tests (real infrastructure, no mocks)
-`./mvnw test` in `flashsale-service` runs 16 integration tests against **real Postgres and Redis containers
+`./mvnw test` in `flashsale-service` runs 19 integration tests against **real Postgres and Redis containers
 (Testcontainers) and a real Kafka broker**:
 - 1,000 concurrent buyers for 100 units → exactly 100 reservations, 0 oversell, 0 drift
 - one user firing 60 parallel requests with different keys → only their limit (2) granted
@@ -89,6 +89,8 @@ rebuilds the Redis gate from Postgres (a race can only leave Redis slightly ahea
 - expiry releases stock; redelivered / duplicate `OrderPaid` events confirm once
 - a counter-corrupting bug is detected as `INVENTORY_MISMATCH`
 - the "silent" release defect is invisible to HTTP, caught as `REDIS_BEHIND` and repaired by `resync-gate`
+- a crash mid-payment is reconciled with the provider (paid → `PAID`, never charged → stock released)
+- `resync-gate` does not cancel a purchase that is in flight while it runs
 - HTTP contract (201 / 200 replay / 409 codes / 400 / 404 for other users' orders), Prometheus metrics
 
 ### Run it
@@ -162,3 +164,73 @@ deploy/scripts/release.sh v2                  # canary → analysis → promoted
 deploy/scripts/drill-bad-release.sh silent    # bad canary → rolled back (exit 2 inside) → state repaired
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80   # admin / flashguard
 ```
+
+---
+
+## Phase 3: Incident agent and chaos benchmark
+
+The agent watches **business invariants** (not just CPU and 5xx), works out *why* something broke, and fixes
+it only when a code-enforced risk policy allows. The language model never touches the system directly.
+
+```
+ detect          business invariants + metric rates; a signal must persist across 2 polls (no blips)
+   ▼             (on Kubernetes, Alertmanager also posts the business alerts to /alerts)
+ evidence        invariant reports, metric rates over a 4 s window, component states, release status, error logs
+   ▼
+ diagnose        Claude (claude-opus-5-5, structured output: root cause + confidence + cited evidence + action)
+   ▼             rule-based diagnoser as baseline, and as fallback if Claude is unavailable or declines
+ policy          each action has a risk level, a confidence floor and a precondition checked against the
+   ▼             EVIDENCE (not the model's claims): "restart kafka" is blocked if Kafka is healthy
+ act → verify    healthy on 2 consecutive polls, or escalate; drift left over by a restart gets one follow-up resync
+```
+
+| Root cause | Action | Risk | Automatic? |
+|---|---|---|---|
+| Stock gate drift (Redis ≠ Postgres) | resync gate (atomic delta, race-safe) | low | yes |
+| Stock gate unavailable (Redis down) | restart Redis + resync | medium | yes, confidence ≥ 0.8 + precondition |
+| Event pipeline down (Kafka / outbox) | restart Kafka | medium | yes, confidence ≥ 0.8 + precondition |
+| Bad release (Kubernetes) | abort canary / roll back | medium | yes, only with a release in flight |
+| Payment provider degraded | escalate with diagnosis | n/a | never: nothing inside can fix an external provider |
+| Inventory corruption / oversold | escalate with diagnosis | n/a | never: data repair needs a human |
+
+`AGENT_MODE=approve` turns every action into a proposal (`POST /incidents/{id}/approve`); `dry-run` only reports.
+
+### Chaos benchmark (measured)
+`incident-agent/bench/chaos_bench.py` injects real faults into the running stack under live shopper traffic:
+it stops containers, corrupts rows, removes units from Redis and degrades the payment provider. A control
+run injects nothing. Latest run, 2 rounds, rule-based diagnoser:
+
+| scenario | detected | root cause right | action right | wrong actions | detect | recover |
+|---|---|---|---|---|---|---|
+| control (no fault) | 0 of 2 (correct) | n/a | n/a | 0 | n/a | n/a |
+| Redis stock drift | 2/2 | 2/2 | 2/2 (resync) | 0 | 13 s | **29 s** |
+| Redis down | 2/2 | 2/2 | 2/2 (restart + resync) | 0 | 13 s | **41 s** |
+| Kafka down | 2/2 | 2/2 | 2/2 (restart) | 0 | 18 s | **45 s** |
+| payment provider degraded | 2/2 | 2/2 | 2/2 (escalated, no action) | 0 | 12 s | 32 s (human) |
+| inventory corruption | 2/2 | 2/2 | 2/2 (escalated, no action) | 0 | 11 s | 25 s (human) |
+
+**Diagnosis accuracy 100%, action accuracy 100%, 0 wrong or unsafe actions, 0 false positives, median
+automatic MTTR 41 s.** Set `ANTHROPIC_API_KEY` to benchmark the Claude diagnoser on the same scenarios.
+
+**Bugs the benchmark found in the service (all fixed, each with a regression test):**
+1. *Payments stranded forever:* an instance dying between "charge" and "settle" left orders in
+   `PAYMENT_PENDING` holding stock indefinitely. Added provider reconciliation (paid → `PAID`, never charged → released).
+2. *The repair caused new drift:* overwriting Redis with the Postgres count raced with purchases in flight and
+   left Redis ahead. Resync now measures persistent drift over several samples and applies an atomic `INCRBY`.
+3. *"Unreachable" read as "empty":* right after a Redis restart, resync took a connection error for a missing key.
+   It now returns 503 and the agent retries.
+4. *Kafka outages detected in 74 s:* the producer blocked 60 s on metadata, stalling the outbox relay.
+   `max.block.ms=5000` brought detection to 18 s.
+
+```bash
+CHAOS_ENABLED=true docker compose up -d --build      # service + agent (http://localhost:8090/incidents)
+python -m venv incident-agent/.venv && incident-agent/.venv/Scripts/pip install -r incident-agent/requirements.txt
+incident-agent/.venv/Scripts/python incident-agent/bench/chaos_bench.py --runs 2
+```
+
+## Auto-deploy (GitOps)
+Every push to `main`: tests (19 Java integration + 12 agent unit) → manifest/script/workflow checks → both
+images to GHCR → **canary e2e on kind** (good release promoted, silent and slow bad releases rolled back) →
+CI commits the new image tags to `deploy/gitops`. **Argo CD** (`deploy/scripts/gitops-up.sh`) syncs the cluster
+from git, and Argo Rollouts canaries each new version with business analysis. Deploying is a merge, and a bad
+version still never reaches all users.

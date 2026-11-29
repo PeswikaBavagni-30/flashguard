@@ -112,6 +112,63 @@ class OrderLifecycleTest extends IntegrationTestBase {
     }
 
     @Test
+    void resyncDoesNotCancelAPurchaseInFlight() {
+        Sale sale = newSale(10, 5);
+        redis.opsForValue().increment("sale:" + sale.id() + ":stock", 4);     // real drift: Redis 4 ahead
+        // a purchase in flight: token taken from Redis, row not committed yet
+        var inFlight = new Thread(() -> {
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+            redis.opsForValue().decrement("sale:" + sale.id() + ":stock");
+            try { Thread.sleep(150); } catch (InterruptedException ignored) { }
+            jdbc.update("UPDATE inventory SET available = available - 1, reserved = reserved + 1 WHERE sale_id = ?",
+                    sale.id());
+        });
+        inFlight.start();
+
+        saleService.resyncGate(sale.id());
+        try { inFlight.join(); } catch (InterruptedException ignored) { }
+
+        // only the persistent +4 was removed; the in-flight purchase still counts: Redis == Postgres
+        assertThat(redis.opsForValue().get("sale:" + sale.id() + ":stock"))
+                .isEqualTo(String.valueOf(saleService.inventory(sale.id()).available()));
+    }
+
+    /** Simulates an instance that died between claiming the payment and settling it. */
+    private void strandInPaymentPending(Order order) {
+        jdbc.update("UPDATE orders SET status = 'PAYMENT_PENDING', updated_at = now() - interval '10 minutes' WHERE id = ?",
+                order.id());
+    }
+
+    @Test
+    void crashAfterSuccessfulChargeIsReconciledAsPaid() {
+        Sale sale = newSale(5, 1);
+        Order order = reserve(sale, "crash-after-charge");
+        paymentGateway.charge(order.id(), order.amountCents(), "crash-after-charge"); // provider took the money
+        strandInPaymentPending(order);
+
+        orderService.reconcileStuckPayments();
+
+        assertThat(orderService.get(order.id(), "crash-after-charge").status()).isIn(OrderStatus.PAID, OrderStatus.CONFIRMED);
+        assertThat(saleService.inventory(sale.id()).sold()).isEqualTo(1);
+        assertThat(invariants.check(sale.id()).violations()).doesNotContain("STUCK_PAYMENTS", "INVENTORY_MISMATCH");
+    }
+
+    @Test
+    void crashBeforeChargeIsReconciledAsFailedAndStockIsResellable() {
+        Sale sale = newSale(1, 1);
+        Order order = reserve(sale, "crash-before-charge");          // provider never saw this order
+        strandInPaymentPending(order);
+
+        orderService.reconcileStuckPayments();
+
+        Order settled = orderService.get(order.id(), "crash-before-charge");
+        assertThat(settled.status()).isEqualTo(OrderStatus.PAYMENT_FAILED);
+        assertThat(settled.failureReason()).isEqualTo("payment_abandoned");
+        assertThat(saleService.inventory(sale.id()).available()).isEqualTo(1);
+        assertThat(reserve(sale, "next-in-line").status()).isEqualTo(OrderStatus.RESERVED); // Redis got it back too
+    }
+
+    @Test
     void invariantCheckerCatchesCountersThatDisagreeWithOrders() {
         Sale sale = newSale(10, 1);
         reserve(sale, "honest-buyer");

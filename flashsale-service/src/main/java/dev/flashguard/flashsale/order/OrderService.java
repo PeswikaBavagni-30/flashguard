@@ -269,6 +269,42 @@ public class OrderService {
         }
     }
 
+    // ------------------------------------------------------------------ payment reconciliation
+
+    /**
+     * Settles orders stuck in PAYMENT_PENDING by asking the provider what happened. Runs only on orders older
+     * than {@code reconcile-after}, which must exceed the provider call timeout, so it never races a live call.
+     * Each settle is a conditional transition: with several instances, exactly one wins.
+     */
+    @Scheduled(fixedDelayString = "${flashsale.jobs.reconcile-interval}")
+    public void reconcileStuckPayments() {
+        try {
+            for (Order o : orders.findStuckPayments(props.payment().reconcileAfter(), 50)) {
+                PaymentGateway.Lookup lookup = payments.lookup(o.id());   // network call, no locks held
+                boolean paid = lookup.status() == PaymentGateway.ChargeStatus.SUCCEEDED;
+                Boolean settled = tx.execute(status -> paid
+                        ? orders.transition(o.id(), OrderStatus.PAYMENT_PENDING, OrderStatus.PAID, lookup.reference(), null)
+                                .map(p -> { sales.markSold(o.saleId(), o.quantity()); outbox.append("OrderPaid", p); return true; })
+                                .orElse(false)
+                        : orders.transition(o.id(), OrderStatus.PAYMENT_PENDING, OrderStatus.PAYMENT_FAILED, null,
+                                        lookup.status() == PaymentGateway.ChargeStatus.FAILED ? "card_declined" : "payment_abandoned")
+                                .map(f -> {
+                                    sales.release(o.saleId(), o.quantity());
+                                    outbox.append("OrderPaymentFailed", f);
+                                    afterCommit(() -> gate.giveBack(o.saleId(), o.userId(), o.quantity()));
+                                    return true;
+                                })
+                                .orElse(false));
+                if (Boolean.TRUE.equals(settled)) {
+                    registry.counter("flashsale_payments_reconciled_total", "result", paid ? "paid" : "failed").increment();
+                    log.info("Reconciled stuck payment {} -> {}", o.id(), paid ? "PAID" : "PAYMENT_FAILED");
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Payment reconciliation run failed, will retry: {}", e.getMessage());
+        }
+    }
+
     // ------------------------------------------------------------------ expiry
 
     /** Releases stock held by reservations that were never paid. */

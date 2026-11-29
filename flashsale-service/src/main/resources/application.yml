@@ -22,6 +22,7 @@ spring:
       acks: all
       properties:
         enable.idempotence: true
+        max.block.ms: 5000          # fail fast when the broker is unreachable (default 60 s stalls the relay)
         delivery.timeout.ms: 10000
         request.timeout.ms: 5000
     consumer:
@@ -52,10 +53,17 @@ flashsale:
   payment:
     latency: ${PAYMENT_LATENCY:50ms}           # simulated provider (chaos knobs in Phase 3)
     failure-rate: ${PAYMENT_FAILURE_RATE:0.05}
+    reconcile-after: ${PAYMENT_RECONCILE_AFTER:90s}   # > provider call timeout: never races a live payment
   jobs:
     outbox-relay-interval: 200ms
     expiry-interval: 5s
     invariant-interval: 5s
+    reconcile-interval: 15s
+  invariants:
+    stuck-payment-after: ${STUCK_PAYMENT_AFTER:2m}
+    unconfirmed-after: ${UNCONFIRMED_AFTER:60s}
+  chaos:
+    enabled: ${CHAOS_ENABLED:false}             # runtime fault endpoints for the Phase 3 benchmark
   faults:                                      # release drills only (canary rollback demo); all off by default
     skip-stock-giveback: ${FAULT_SKIP_STOCK_GIVEBACK:false}
     checkout-delay: ${FAULT_CHECKOUT_DELAY:0ms}

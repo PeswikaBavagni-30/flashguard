@@ -1,0 +1,70 @@
+# Phase 3 incident agent. Alertmanager posts flash-sale alerts to it; it may only touch this namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: incident-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incident-agent
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [rollouts, rollouts/status]
+    verbs: [get, list, patch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, replicasets]
+    verbs: [get, list, patch]          # patch = `kubectl rollout restart` / undo
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incident-agent
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: incident-agent }
+subjects: [{ kind: ServiceAccount, name: incident-agent }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: incident-agent
+spec:
+  selector: { app: incident-agent }
+  ports: [{ port: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incident-agent
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: incident-agent } }
+  template:
+    metadata:
+      labels: { app: incident-agent }
+    spec:
+      serviceAccountName: incident-agent
+      containers:
+        - name: agent
+          image: flashguard/incident-agent:dev
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 8000 }]
+          env:
+            - { name: APP_URL, value: "http://flashsale:8080" }
+            - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: ADMIN_TOKEN } } }
+            - { name: PLATFORM, value: kubernetes }
+            - { name: NAMESPACE, value: flashsale }
+            - { name: AGENT_MODE, value: auto }
+            - { name: DIAGNOSER, value: claude }
+            - name: ANTHROPIC_API_KEY      # optional: without it the agent uses the rule diagnoser
+              valueFrom: { secretKeyRef: { name: anthropic, key: api-key, optional: true } }
+            - { name: JOURNAL, value: /data/incidents.jsonl }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes: [{ name: data, emptyDir: {} }]

@@ -91,6 +91,17 @@ public class StockGate {
         }
     }
 
+    /** Strict read for recovery: empty if the key is missing, an exception if Redis is unreachable. */
+    public java.util.Optional<Integer> readStrict(long saleId) {
+        String v = redis.opsForValue().get(stockKey(saleId));
+        return v == null ? java.util.Optional.empty() : java.util.Optional.of(Integer.parseInt(v));
+    }
+
+    /** Atomically shift the counter (INCRBY): never overwrites decrements made concurrently. */
+    public void adjust(long saleId, int delta) {
+        redis.opsForValue().increment(stockKey(saleId), delta);
+    }
+
     /** (Re)load the Redis counter from the authoritative database value. */
     public void load(long saleId, int available) {
         try {
