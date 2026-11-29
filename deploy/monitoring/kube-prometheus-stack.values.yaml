@@ -1,0 +1,57 @@
+# Prometheus + Alertmanager + Grafana, sized for a laptop cluster.
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    scrapeInterval: 10s
+    # pick up ServiceMonitors / PrometheusRules from every namespace, not only this release's
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 200m, memory: 400Mi }
+      limits: { memory: 1Gi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 20m, memory: 32Mi }
+  config:
+    route:
+      receiver: "null"
+      group_by: [alertname, sale]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
+      routes:
+        - matchers: ['team="flashsale"']
+          receiver: incident-agent
+    receivers:
+      - name: "null"
+      # Phase 3: the AI incident agent receives every flash-sale alert here
+      - name: incident-agent
+        webhook_configs:
+          - url: http://incident-agent.flashsale:8000/alerts
+            send_resolved: true
+
+grafana:
+  adminPassword: flashguard
+  defaultDashboardsEnabled: false
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      uid: loki
+      url: http://loki:3100
+      access: proxy
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+
+# Docker Desktop does not expose these control-plane endpoints
+kubeEtcd: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeProxy: { enabled: false }

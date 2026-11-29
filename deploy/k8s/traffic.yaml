@@ -1,0 +1,30 @@
+# k6 shoppers running continuously (~30 purchases/s), the live traffic that canaries are judged on.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopper-traffic
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shopper-traffic } }
+  template:
+    metadata:
+      labels: { app: shopper-traffic }
+    spec:
+      initContainers:   # wait for the service, so k6 setup() can create its sale
+        - name: wait-for-flashsale
+          image: busybox:1.37
+          command: ["sh", "-c", "until wget -qO- http://flashsale:8080/actuator/health/readiness; do sleep 3; done"]
+      containers:
+        - name: k6
+          image: grafana/k6:0.54.0
+          args: ["run", "--quiet", "/scripts/steady-traffic.js"]
+          env:
+            - { name: RATE, value: "30" }
+            - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: ADMIN_TOKEN } } }
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts: [{ name: scripts, mountPath: /scripts }]
+      volumes:
+        - name: scripts
+          configMap: { name: k6-scripts }

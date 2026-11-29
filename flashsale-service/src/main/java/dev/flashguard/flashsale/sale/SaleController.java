@@ -68,6 +68,13 @@ public class SaleController {
         return out;
     }
 
+    /** Recovery: rebuild the gate's stock count from Postgres (e.g. after REDIS_BEHIND). */
+    @PostMapping("/{saleId}/resync-gate")
+    public Map<String, Object> resyncGate(@RequestHeader("X-Admin-Token") String token, @PathVariable long saleId) {
+        requireAdmin(token);
+        return service.resyncGate(saleId);
+    }
+
     private void requireAdmin(String token) {
         boolean ok = MessageDigest.isEqual(
                 String.valueOf(token).getBytes(StandardCharsets.UTF_8),

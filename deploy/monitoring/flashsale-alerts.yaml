@@ -1,0 +1,69 @@
+# Business-first alerting: these fire on what customers and revenue feel, not only on servers.
+# Every alert carries team=flashsale, so Alertmanager routes it to the Phase 3 incident agent.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: flashsale-alerts
+  namespace: flashsale
+spec:
+  groups:
+    - name: flashsale.business
+      rules:
+        - alert: FlashSaleOversold
+          expr: max by (sale) (flashsale_oversold_units) > 0
+          labels: { severity: critical, team: flashsale }
+          annotations:
+            summary: "Sale {{ $labels.sale }} oversold {{ $value }} units"
+            description: Committed units exceed total stock. Orders exist that cannot be fulfilled.
+        - alert: FlashSaleInventoryMismatch
+          expr: max by (sale) (flashsale_inventory_mismatch_units) > 0
+          for: 30s
+          labels: { severity: critical, team: flashsale }
+          annotations:
+            summary: "Sale {{ $labels.sale }}: counters disagree with orders by {{ $value }} units"
+        - alert: FlashSaleStockHiddenFromCustomers
+          expr: max by (sale) (max_over_time(flashsale_redis_drift_units[1m])) < 0
+          labels: { severity: high, team: flashsale }
+          annotations:
+            summary: "Sale {{ $labels.sale }}: {{ $value }} units show as sold out but are available"
+            description: The Redis gate is behind Postgres. Customers are turned away from stock that exists (lost revenue).
+        - alert: FlashSaleStuckPayments
+          expr: max by (sale) (flashsale_stuck_orders{state="payment_pending"}) > 0
+          for: 1m
+          labels: { severity: high, team: flashsale }
+          annotations:
+            summary: "Sale {{ $labels.sale }}: {{ $value }} orders stuck in PAYMENT_PENDING"
+        - alert: FlashSaleConfirmationLag
+          expr: max by (sale) (flashsale_stuck_orders{state="paid_unconfirmed"}) > 0
+          for: 1m
+          labels: { severity: warning, team: flashsale }
+          annotations:
+            summary: "Sale {{ $labels.sale }}: {{ $value }} paid orders not confirmed (Kafka / consumer)"
+        - alert: FlashSaleOutboxLag
+          expr: max(flashsale_outbox_lag_seconds) > 30
+          for: 1m
+          labels: { severity: warning, team: flashsale }
+          annotations:
+            summary: "Order events are {{ $value | humanizeDuration }} behind (outbox relay / Kafka)"
+    - name: flashsale.technical
+      rules:
+        - alert: FlashSaleHigh5xxRate
+          expr: |
+            sum(rate(http_server_requests_seconds_count{namespace="flashsale",status=~"5.."}[2m]))
+              / sum(rate(http_server_requests_seconds_count{namespace="flashsale"}[2m])) > 0.02
+          for: 1m
+          labels: { severity: high, team: flashsale }
+          annotations:
+            summary: "{{ $value | humanizePercentage }} of flash-sale requests fail with 5xx"
+        - alert: FlashSalePurchaseLatencyHigh
+          expr: histogram_quantile(0.95, sum by (le) (rate(flashsale_purchase_seconds_bucket{namespace="flashsale"}[2m]))) > 0.3
+          for: 2m
+          labels: { severity: warning, team: flashsale }
+          annotations:
+            summary: "Purchase p95 is {{ $value | humanizeDuration }}"
+        - alert: FlashSaleStockGateBypassed
+          expr: sum(rate(flashsale_stock_gate_bypassed_total[2m])) > 0
+          for: 1m
+          labels: { severity: warning, team: flashsale }
+          annotations:
+            summary: Redis gate unavailable; every request now hits Postgres (oversell still prevented)

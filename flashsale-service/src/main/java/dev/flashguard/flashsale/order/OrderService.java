@@ -78,6 +78,7 @@ public class OrderService {
     }
 
     private PurchaseResult doPurchase(long saleId, String userId, int quantity, String idempotencyKey) {
+        injectCheckoutFaults();
         if (userId == null || userId.isBlank() || userId.length() > MAX_KEY_LENGTH) {
             throw new IllegalArgumentException("X-User-Id header is required (max 100 characters)");
         }
@@ -246,9 +247,26 @@ public class OrderService {
                 .orElseThrow(() -> new IllegalStateException("Order left PAYMENT_PENDING unexpectedly"));
         sales.release(order.saleId(), order.quantity());
         outbox.append("OrderPaymentFailed", failed);
-        afterCommit(() -> gate.giveBack(order.saleId(), order.userId(), order.quantity()));
+        if (!props.faults().skipStockGiveback()) {
+            afterCommit(() -> gate.giveBack(order.saleId(), order.userId(), order.quantity()));
+        }
         log.info("Payment failed for order {}: {}", order.id(), result.failureReason());
         return failed;
+    }
+
+    /** Release-pipeline drills only (see {@link FlashSaleProperties.Faults}); a no-op unless configured. */
+    private void injectCheckoutFaults() {
+        var faults = props.faults();
+        if (!faults.checkoutDelay().isZero()) {
+            try {
+                Thread.sleep(faults.checkoutDelay());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (faults.checkoutErrorRate() > 0 && java.util.concurrent.ThreadLocalRandom.current().nextDouble() < faults.checkoutErrorRate()) {
+            throw new IllegalStateException("Injected checkout fault");
+        }
     }
 
     // ------------------------------------------------------------------ expiry

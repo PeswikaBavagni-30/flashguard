@@ -1,0 +1,12 @@
+# Applied after the Helm charts: business alert rules + the Grafana dashboard (sidecar picks it up).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - flashsale-alerts.yaml
+configMapGenerator:
+  - name: flashguard-dashboard
+    namespace: monitoring
+    files: [dashboards/flashsale.json]
+    options:
+      labels: { grafana_dashboard: "1" }
+      disableNameSuffixHash: true

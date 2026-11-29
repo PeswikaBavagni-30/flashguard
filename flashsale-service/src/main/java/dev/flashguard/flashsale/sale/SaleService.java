@@ -3,6 +3,8 @@ package dev.flashguard.flashsale.sale;
 import dev.flashguard.flashsale.api.ApiException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -42,6 +44,22 @@ public class SaleService {
 
     public Inventory inventory(long saleId) {
         return sales.inventory(saleId).orElseThrow(() -> ApiException.notFound("Inventory for sale " + saleId));
+    }
+
+    /**
+     * Recovery action: overwrite the Redis gate with the authoritative Postgres count. Safe by construction:
+     * a race with in-flight requests can only leave Redis slightly AHEAD (extra DB load), never cause an
+     * oversell, because Postgres re-checks every reservation.
+     */
+    public Map<String, Object> resyncGate(long saleId) {
+        Integer before = gate.peek(saleId);
+        int available = inventory(saleId).available();
+        gate.load(saleId, available);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("saleId", saleId);
+        out.put("redisBefore", before);
+        out.put("redisAfter", available);
+        return out;
     }
 
     /** After a restart (or a Redis flush) the gate is rebuilt from the database. */

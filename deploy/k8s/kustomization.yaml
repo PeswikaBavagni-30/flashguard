@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flashsale
+resources:
+  - namespace.yaml
+  - secrets.yaml
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml
+  - flashsale.yaml
+  - analysis.yaml
+  - traffic.yaml
+configMapGenerator:
+  - name: k6-scripts
+    files: [steady-traffic.js]
+generatorOptions:
+  disableNameSuffixHash: true

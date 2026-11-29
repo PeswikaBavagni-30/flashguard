@@ -1,0 +1,85 @@
+# The flash-sale service as an Argo Rollout: every new version is a canary that must pass
+# technical AND business analysis (see analysis.yaml) or it is rolled back automatically.
+apiVersion: v1
+kind: Service
+metadata:
+  name: flashsale
+  labels: { app: flashsale }
+spec:
+  selector: { app: flashsale }       # stable + canary pods: traffic splits by replica ratio
+  ports: [{ name: http, port: 8080 }]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: flashsale
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector: { matchLabels: { app: flashsale } }
+  strategy:
+    canary:
+      # analysis runs in the background from the first step; any failure aborts and scales the canary away
+      analysis:
+        templates:
+          - templateName: canary-technical
+          - templateName: business-invariants
+        startingStep: 1
+        args:
+          - name: canary-hash
+            valueFrom: { podTemplateHashValue: Latest }
+      steps:
+        - setWeight: 50          # 1 of 2 pods runs the new version
+        - pause: { duration: 3m }  # bake under live traffic while analysis watches
+        - setWeight: 100
+  template:
+    metadata:
+      labels: { app: flashsale }
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: app
+          image: flashguard/flashsale-service:dev   # set by scripts/release.sh
+          imagePullPolicy: IfNotPresent
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: DB_URL, value: "jdbc:postgresql://postgres:5432/flashsale" }
+            - { name: DB_USER, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: DB_USER } } }
+            - { name: DB_PASSWORD, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: DB_PASSWORD } } }
+            - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: ADMIN_TOKEN } } }
+            - { name: REDIS_HOST, value: redis }
+            - { name: KAFKA_BOOTSTRAP, value: "kafka:9092" }
+            - { name: DB_POOL_SIZE, value: "20" }
+            - { name: PAYMENT_LATENCY, value: "80ms" }
+            - { name: PAYMENT_FAILURE_RATE, value: "0.05" }
+            - { name: APP_VERSION, value: dev }                      # set by scripts/release.sh
+            - { name: LOGGING_STRUCTURED_FORMAT_CONSOLE, value: ecs }  # JSON logs for Loki
+            - { name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=70" }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 10
+          lifecycle:
+            preStop: { sleep: { seconds: 5 } }   # let endpoints drop the pod before shutdown
+          resources:
+            requests: { cpu: 500m, memory: 512Mi }
+            limits: { memory: 768Mi }
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: flashsale
+spec:
+  selector: { matchLabels: { app: flashsale } }
+  # keeps the canary/stable identity on every series, so analysis can compare versions
+  podTargetLabels: [rollouts-pod-template-hash]
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 10s

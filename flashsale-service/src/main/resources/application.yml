@@ -43,6 +43,7 @@ management:
   metrics:
     tags:
       application: flashsale-service
+      version: ${APP_VERSION:dev}
 
 flashsale:
   admin-token: ${ADMIN_TOKEN:admin-dev}
@@ -55,6 +56,10 @@ flashsale:
     outbox-relay-interval: 200ms
     expiry-interval: 5s
     invariant-interval: 5s
+  faults:                                      # release drills only (canary rollback demo); all off by default
+    skip-stock-giveback: ${FAULT_SKIP_STOCK_GIVEBACK:false}
+    checkout-delay: ${FAULT_CHECKOUT_DELAY:0ms}
+    checkout-error-rate: ${FAULT_CHECKOUT_ERROR_RATE:0}
 
 logging:
   pattern:
