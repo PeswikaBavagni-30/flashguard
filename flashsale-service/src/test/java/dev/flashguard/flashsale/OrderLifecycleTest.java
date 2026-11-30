@@ -112,6 +112,29 @@ class OrderLifecycleTest extends IntegrationTestBase {
     }
 
     @Test
+    void checkerRaisesNoFalseAlarmsUnderLiveTraffic() throws Exception {
+        Sale sale = newSale(100_000, 1);
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        var buyers = new java.util.ArrayList<Thread>();
+        for (int t = 0; t < 4; t++) {
+            buyers.add(Thread.startVirtualThread(() -> {
+                while (!stop.get()) {
+                    String user = UUID.randomUUID().toString();
+                    orderService.pay(reserve(sale, user).id(), user);
+                }
+            }));
+        }
+        try {
+            for (int i = 0; i < 60; i++) {
+                assertThat(invariants.check(sale.id()).violations()).doesNotContain("INVENTORY_MISMATCH", "OVERSOLD");
+            }
+        } finally {
+            stop.set(true);
+            for (Thread b : buyers) b.join();
+        }
+    }
+
+    @Test
     void podStartNeverOverwritesALiveCounter() {
         Sale sale = newSale(10, 5);
         String key = "sale:" + sale.id() + ":stock";

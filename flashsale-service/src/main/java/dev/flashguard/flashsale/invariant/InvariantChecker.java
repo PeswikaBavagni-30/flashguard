@@ -66,16 +66,20 @@ public class InvariantChecker {
     }
 
     public BusinessHealthReport check(long saleId) {
-        Inventory inv = sales.inventory(saleId).orElseThrow();
+        // counters and orders in ONE statement: one snapshot, so a purchase committing between two reads
+        // can never look like corruption
         Map<String, Object> o = jdbc.queryForMap("""
-                SELECT
+                SELECT i.total, i.available, i.reserved, i.sold AS sold_counter, o.* FROM inventory i,
+                LATERAL (SELECT
                   COALESCE(SUM(quantity) FILTER (WHERE status IN ('RESERVED','PAYMENT_PENDING')), 0) AS held,
                   COALESCE(SUM(quantity) FILTER (WHERE status IN ('PAID','CONFIRMED')), 0)          AS sold,
                   COUNT(*) FILTER (WHERE status = 'PAYMENT_PENDING' AND updated_at < now() - make_interval(secs => ?)) AS stuck,
                   COUNT(*) FILTER (WHERE status = 'PAID' AND paid_at < now() - make_interval(secs => ?)) AS unconfirmed
-                FROM orders WHERE sale_id = ?""",
+                FROM orders WHERE sale_id = i.sale_id) o WHERE i.sale_id = ?""",
                 (double) props.invariants().stuckPaymentAfter().toSeconds(),
                 (double) props.invariants().unconfirmedAfter().toSeconds(), saleId);
+        Inventory inv = new Inventory(saleId, ((Number) o.get("total")).intValue(), ((Number) o.get("available")).intValue(),
+                ((Number) o.get("reserved")).intValue(), ((Number) o.get("sold_counter")).intValue());
         int held = ((Number) o.get("held")).intValue();
         int sold = ((Number) o.get("sold")).intValue();
         int stuck = ((Number) o.get("stuck")).intValue();
@@ -84,7 +88,19 @@ public class InvariantChecker {
         int oversold = Math.max(0, held + sold - inv.total());
         int mismatch = Math.abs(inv.reserved() - held) + Math.abs(inv.sold() - sold);
         Integer redis = gate.peek(saleId);
+        // Redis and Postgres can't be read atomically, so traffic makes single readings off by a few units in
+        // either direction. Real drift shows up in every sample: keep the reading closest to zero.
         Integer drift = redis == null ? null : redis - inv.available();
+        for (int i = 0; i < 8 && drift != null && drift != 0; i++) {
+            sleepQuietly(25);
+            Integer redisNow = gate.peek(saleId);
+            if (redisNow == null) break;
+            int sample = redisNow - sales.inventory(saleId).orElseThrow().available();
+            if (Math.abs(sample) < Math.abs(drift)) {
+                drift = sample;
+                redis = redisNow;
+            }
+        }
 
         List<String> violations = new ArrayList<>();
         if (oversold > 0) violations.add("OVERSOLD");
@@ -104,6 +120,14 @@ public class InvariantChecker {
         if (latest.put(saleId, report) == null) registerGauges(saleId);
         if (!violations.isEmpty()) log.warn("Business invariant violation on sale {}: {}", saleId, violations);
         return report;
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     public Collection<BusinessHealthReport> reports() {
