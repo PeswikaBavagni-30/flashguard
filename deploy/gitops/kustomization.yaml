@@ -6,7 +6,7 @@ resources:
 images:
   - name: flashguard/flashsale-service
     newName: ghcr.io/peswikabavagni-30/flashsale-service
-    newTag: d46391bcbf70d9d2a67536603e93057afeb906f7
+    newTag: d998a7e44a6b854abd88caa016be2d67f534c938
   - name: flashguard/incident-agent
     newName: ghcr.io/peswikabavagni-30/incident-agent
-    newTag: d46391bcbf70d9d2a67536603e93057afeb906f7
+    newTag: d998a7e44a6b854abd88caa016be2d67f534c938
