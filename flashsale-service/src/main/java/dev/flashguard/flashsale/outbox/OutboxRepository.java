@@ -47,6 +47,20 @@ public class OutboxRepository {
                 (Object) ids.toArray(Long[]::new));
     }
 
+    /**
+     * Re-queues OrderPaid events that were published but never took effect (e.g. a broker lost unflushed data
+     * in a crash). Safe to repeat: the consumer applies each event id once.
+     */
+    public int requeueUnconfirmed(int olderThanSeconds, int limit) {
+        return jdbc.update("""
+                UPDATE outbox_events SET published_at = NULL WHERE id IN (
+                    SELECT e.id FROM orders o
+                    JOIN outbox_events e ON e.aggregate_id = o.id AND e.event_type = 'OrderPaid'
+                    WHERE o.status = 'PAID' AND o.paid_at < now() - make_interval(secs => ?)
+                      AND e.published_at < now() - make_interval(secs => ?)
+                    ORDER BY e.id LIMIT ?)""", (double) olderThanSeconds, (double) olderThanSeconds, limit);
+    }
+
     /** Age of the oldest unpublished event: a business-visible signal of Kafka trouble. */
     public double oldestUnpublishedSeconds() {
         Double v = jdbc.queryForObject("""

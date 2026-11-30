@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 class OrderLifecycleTest extends IntegrationTestBase {
 
     @Autowired OrderEventsConsumer consumer;
+    @Autowired dev.flashguard.flashsale.outbox.OutboxRelay relay;
 
     private Order reserve(Sale sale, String user) {
         return orderService.purchase(sale.id(), user, 1, UUID.randomUUID().toString()).order();
@@ -132,6 +133,25 @@ class OrderLifecycleTest extends IntegrationTestBase {
             stop.set(true);
             for (Thread b : buyers) b.join();
         }
+    }
+
+    @Test
+    void paidEventLostByTheBrokerIsRedrivenAndConfirmed() {
+        Sale sale = newSale(2, 1);
+        Order order = reserve(sale, "lost-event");
+        orderService.pay(order.id(), "lost-event");
+        await().atMost(Duration.ofSeconds(20)).until(() ->
+                orderService.get(order.id(), "lost-event").status() == OrderStatus.CONFIRMED);
+        // as if the broker had lost the event: marked published, but no effect was ever applied
+        jdbc.update("DELETE FROM order_confirmations WHERE order_id = ?", order.id());
+        jdbc.update("DELETE FROM processed_events WHERE event_id IN (SELECT event_id FROM outbox_events WHERE aggregate_id = ?)", order.id());
+        jdbc.update("UPDATE orders SET status = 'PAID', paid_at = now() - interval '10 minutes' WHERE id = ?", order.id());
+        jdbc.update("UPDATE outbox_events SET published_at = now() - interval '10 minutes' WHERE aggregate_id = ?", order.id());
+
+        relay.redriveUnconfirmed();
+
+        await().atMost(Duration.ofSeconds(20)).until(() ->
+                orderService.get(order.id(), "lost-event").status() == OrderStatus.CONFIRMED);
     }
 
     @Test

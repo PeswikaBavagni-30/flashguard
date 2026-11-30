@@ -64,6 +64,16 @@ public class OutboxRelay {
         }
     }
 
+    @Scheduled(fixedDelay = 30_000, initialDelay = 30_000)
+    public void redriveUnconfirmed() {
+        try {
+            int n = outbox.requeueUnconfirmed(300, 500);
+            if (n > 0) log.warn("Re-sending {} OrderPaid events that were published but never confirmed", n);
+        } catch (RuntimeException e) {
+            log.warn("Re-drive failed, will retry: {}", e.getMessage());
+        }
+    }
+
     private int relayBatch() {
         Integer n = tx.execute(status -> {
             List<OutboxRepository.Pending> batch = outbox.claimBatch(BATCH);

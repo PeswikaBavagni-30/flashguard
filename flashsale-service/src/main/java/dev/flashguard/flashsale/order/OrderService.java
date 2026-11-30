@@ -51,6 +51,8 @@ public class OrderService {
     private final Timer purchaseTimer;
     private final Timer paymentTimer;
     private final Counter expiredCounter;
+    /** Fewer than the smallest configured connection pool (20), so a stampede can never take every connection. */
+    private final java.util.concurrent.Semaphore dbSlots = new java.util.concurrent.Semaphore(16);
 
     public OrderService(SaleRepository sales, OrderRepository orders, OutboxRepository outbox, StockGate gate,
                         PaymentGateway payments, TransactionTemplate tx, FlashSaleProperties props, MeterRegistry registry) {
@@ -132,6 +134,20 @@ public class OrderService {
         }
         boolean tokensTaken = decision == StockGate.Decision.ALLOWED;
 
+        // Bulkhead: when the gate is bypassed (Redis down or slow) the whole stampede lands here. Shed the overflow
+        // with a retryable 503 instead of exhausting the pool that payments and health checks also need.
+        boolean admitted;
+        try {
+            admitted = dbSlots.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            admitted = false;
+        }
+        if (!admitted) {
+            if (tokensTaken) gate.giveBack(saleId, userId, quantity);
+            count("flashsale_purchase_total", "shed");
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "BUSY", "Too many buyers right now, please retry");
+        }
         Attempt attempt;
         try {
             attempt = tx.execute(status -> reserveInDatabase(status, sale, userId, quantity, idempotencyKey));
@@ -139,6 +155,8 @@ public class OrderService {
             if (tokensTaken) gate.giveBack(saleId, userId, quantity);
             count("flashsale_purchase_total", "error");
             throw e;
+        } finally {
+            dbSlots.release();
         }
         if (tokensTaken && (attempt == null || !attempt.created())) {
             gate.giveBack(saleId, userId, quantity);
@@ -161,15 +179,25 @@ public class OrderService {
     // Sale definitions (price, limit, window) don't change during a sale: cache them briefly in memory
     private record CachedSale(Sale sale, long expiresAtNanos) {}
     private final java.util.Map<Long, CachedSale> saleCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.locks.ReentrantLock saleLoadLock = new java.util.concurrent.locks.ReentrantLock();
     private static final long SALE_CACHE_NANOS = java.time.Duration.ofSeconds(10).toNanos();
 
     private Sale cachedSale(long saleId) {
         long now = System.nanoTime();
         CachedSale c = saleCache.get(saleId);
         if (c != null && now < c.expiresAtNanos()) return c.sale();
-        Sale sale = sales.findSale(saleId).orElseThrow(() -> ApiException.notFound("Sale " + saleId));
-        saleCache.put(saleId, new CachedSale(sale, now + SALE_CACHE_NANOS));
-        return sale;
+        // one loader at a time: when the doors open, thousands of buyers miss the cold cache together.
+        // ReentrantLock, not synchronized/compute(): those pin virtual threads on Java 21
+        saleLoadLock.lock();
+        try {
+            c = saleCache.get(saleId);
+            if (c != null && System.nanoTime() < c.expiresAtNanos()) return c.sale();
+            Sale sale = sales.findSale(saleId).orElseThrow(() -> ApiException.notFound("Sale " + saleId));
+            saleCache.put(saleId, new CachedSale(sale, System.nanoTime() + SALE_CACHE_NANOS));
+            return sale;
+        } finally {
+            saleLoadLock.unlock();
+        }
     }
 
     /**
