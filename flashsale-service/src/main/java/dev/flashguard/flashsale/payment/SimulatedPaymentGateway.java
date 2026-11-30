@@ -15,10 +15,11 @@ public class SimulatedPaymentGateway implements PaymentGateway {
 
     private volatile Duration latency;
     private volatile double failureRate;
-    /** the simulated provider's own record of completed charges (lost on restart, like an in-flight call) */
-    private final java.util.Map<UUID, Result> charges = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The provider's own ledger. Shared storage: every instance must get the same answer from lookup(). */
+    private final org.springframework.jdbc.core.JdbcTemplate ledger;
 
-    public SimulatedPaymentGateway(FlashSaleProperties props) {
+    public SimulatedPaymentGateway(FlashSaleProperties props, org.springframework.jdbc.core.JdbcTemplate ledger) {
+        this.ledger = ledger;
         this.latency = props.payment().latency();
         this.failureRate = props.payment().failureRate();
     }
@@ -38,15 +39,17 @@ public class SimulatedPaymentGateway implements PaymentGateway {
         Result result = ThreadLocalRandom.current().nextDouble() < failureRate
                 ? Result.failed("card_declined")
                 : Result.ok("pay_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-        charges.put(orderId, result);
+        ledger.update("INSERT INTO simulated_provider_charges (order_id, success, reference) VALUES (?, ?, ?)"
+                + " ON CONFLICT (order_id) DO NOTHING", orderId, result.success(), result.reference());
         return result;
     }
 
     @Override
     public Lookup lookup(UUID orderId) {
-        Result r = charges.get(orderId);
-        if (r == null) return new Lookup(ChargeStatus.NOT_FOUND, null);
-        return r.success() ? new Lookup(ChargeStatus.SUCCEEDED, r.reference()) : new Lookup(ChargeStatus.FAILED, null);
+        return ledger.query("SELECT success, reference FROM simulated_provider_charges WHERE order_id = ?",
+                (rs, i) -> new Lookup(rs.getBoolean("success") ? ChargeStatus.SUCCEEDED : ChargeStatus.FAILED,
+                        rs.getString("reference")), orderId)
+                .stream().findFirst().orElse(new Lookup(ChargeStatus.NOT_FOUND, null));
     }
 
     public void configure(Duration latency, double failureRate) {

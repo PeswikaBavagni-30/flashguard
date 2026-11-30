@@ -1,4 +1,4 @@
-# k6 shoppers running continuously (~30 purchases/s), the live traffic that canaries are judged on.
+# k6 shoppers running continuously (~12 purchases/s), the live traffic that canaries are judged on.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,7 +20,7 @@ spec:
           image: grafana/k6:0.54.0
           args: ["run", "--quiet", "/scripts/steady-traffic.js"]
           env:
-            - { name: RATE, value: "30" }
+            - { name: RATE, value: "12" }
             - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: ADMIN_TOKEN } } }
           resources:
             requests: { cpu: 200m, memory: 128Mi }

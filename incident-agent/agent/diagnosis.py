@@ -48,7 +48,8 @@ class RuleDiagnoser:
                 or "CONFIRMATION_LAG" in v or m.get("outbox_lag_seconds", 0) > 15):
             facts += [f"kafka={c.get('kafka')}", f"outbox failures/s={m.get('outbox_publish_failures_per_s')}",
                       f"outbox lag={m.get('outbox_lag_seconds')}s", f"violations={sorted(v)}"]
-            return d(RootCause.EVENT_PIPELINE_DOWN, Action.RESTART_KAFKA, 0.85,
+            broker_fault = c.get("kafka") not in (None, "running") or m.get("outbox_publish_failures_per_s", 0) > 0
+            return d(RootCause.EVENT_PIPELINE_DOWN, Action.RESTART_KAFKA if broker_fault else Action.ESCALATE, 0.85,
                      "Order events are not reaching Kafka, so paid orders are not confirmed.")
         if (m.get("payment_provider_avg_latency_s", 0) > 2 or m.get("payment_failure_ratio", 0) > 0.3
                 or "STUCK_PAYMENTS" in v):
@@ -89,7 +90,8 @@ STUCK_PAYMENTS). Not fixable from inside the system.
 Actions:
 - resync_gate: rebuild the Redis stock count from Postgres. Safe; fixes STOCK_GATE_DRIFT.
 - restart_redis: restart Redis then resync the gate. For STOCK_GATE_UNAVAILABLE.
-- restart_kafka: restart the Kafka broker. For EVENT_PIPELINE_DOWN.
+- restart_kafka: restart the Kafka broker. For EVENT_PIPELINE_DOWN, only if the broker is down or publishing \
+fails; a consumer backlog with a healthy broker is escalated.
 - rollback_release: abort or undo the latest release. For BAD_RELEASE.
 - escalate: page a human with your diagnosis; changes nothing. For PAYMENT_PROVIDER_DEGRADED, \
 INVENTORY_CORRUPTION, UNKNOWN, or whenever no action above would fix the cause.

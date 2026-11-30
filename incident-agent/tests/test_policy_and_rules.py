@@ -112,3 +112,9 @@ def test_agent_never_acts_before_it_has_seen_a_healthy_system():
     for _ in range(3):
         e.tick()
     assert e.armed
+
+
+def test_backlog_with_a_healthy_broker_never_restarts_kafka():
+    e = ev(["CONFIRMATION_LAG"])
+    assert rules.diagnose(e).recommended_action == Action.ESCALATE
+    assert decide(diag(Action.RESTART_KAFKA, 0.99), e).mode == "blocked"

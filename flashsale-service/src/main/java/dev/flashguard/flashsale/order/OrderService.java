@@ -134,7 +134,7 @@ public class OrderService {
 
         Attempt attempt;
         try {
-            attempt = tx.execute(status -> reserveInDatabase(sale, userId, quantity, idempotencyKey));
+            attempt = tx.execute(status -> reserveInDatabase(status, sale, userId, quantity, idempotencyKey));
         } catch (RuntimeException e) {
             if (tokensTaken) gate.giveBack(saleId, userId, quantity);
             count("flashsale_purchase_total", "error");
@@ -172,7 +172,11 @@ public class OrderService {
         return sale;
     }
 
-    private Attempt reserveInDatabase(Sale sale, String userId, int quantity, String idempotencyKey) {
+    /**
+     * The inventory row is the one lock every buyer of a sale contends for, so it is taken LAST: it is held
+     * only for the commit, not across the other statements.
+     */
+    private Attempt reserveInDatabase(org.springframework.transaction.TransactionStatus status, Sale sale, String userId, int quantity, String idempotencyKey) {
         orders.lockUserSale(userId, sale.id());
         var existing = orders.findByIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) return Attempt.existing(existing.get());
@@ -180,13 +184,14 @@ public class OrderService {
         if (orders.unitsHeldByUser(userId, sale.id()) + quantity > sale.perUserLimit()) {
             return Attempt.rejected("LIMIT_REACHED");
         }
-        if (!sales.reserve(sale.id(), quantity)) {
-            return Attempt.rejected("SOLD_OUT");
-        }
         Order order = orders.insertReserved(UUID.randomUUID(), sale.id(), userId, quantity,
                         sale.priceCents() * quantity, idempotencyKey)
                 .orElseThrow(() -> new IllegalStateException("Idempotency key conflict under lock"));
         outbox.append("OrderReserved", order);
+        if (!sales.reserve(sale.id(), quantity)) {
+            status.setRollbackOnly();            // undo the order and its event
+            return Attempt.rejected("SOLD_OUT");
+        }
         return Attempt.created(order);
     }
 
@@ -236,8 +241,8 @@ public class OrderService {
     private Order settlePaid(Order order, PaymentGateway.Result result) {
         Order paid = orders.transition(order.id(), OrderStatus.PAYMENT_PENDING, OrderStatus.PAID, result.reference(), null)
                 .orElseThrow(() -> new IllegalStateException("Order left PAYMENT_PENDING unexpectedly"));
-        sales.markSold(order.saleId(), order.quantity());
         outbox.append("OrderPaid", paid);
+        sales.markSold(order.saleId(), order.quantity());   // hot row last
         return paid;
     }
 
@@ -245,8 +250,8 @@ public class OrderService {
         Order failed = orders.transition(order.id(), OrderStatus.PAYMENT_PENDING, OrderStatus.PAYMENT_FAILED, null,
                         result.failureReason())
                 .orElseThrow(() -> new IllegalStateException("Order left PAYMENT_PENDING unexpectedly"));
-        sales.release(order.saleId(), order.quantity());
         outbox.append("OrderPaymentFailed", failed);
+        sales.release(order.saleId(), order.quantity());    // hot row last
         if (!props.faults().skipStockGiveback()) {
             afterCommit(() -> gate.giveBack(order.saleId(), order.userId(), order.quantity()));
         }
@@ -284,13 +289,13 @@ public class OrderService {
                 boolean paid = lookup.status() == PaymentGateway.ChargeStatus.SUCCEEDED;
                 Boolean settled = tx.execute(status -> paid
                         ? orders.transition(o.id(), OrderStatus.PAYMENT_PENDING, OrderStatus.PAID, lookup.reference(), null)
-                                .map(p -> { sales.markSold(o.saleId(), o.quantity()); outbox.append("OrderPaid", p); return true; })
+                                .map(p -> { outbox.append("OrderPaid", p); sales.markSold(o.saleId(), o.quantity()); return true; })
                                 .orElse(false)
                         : orders.transition(o.id(), OrderStatus.PAYMENT_PENDING, OrderStatus.PAYMENT_FAILED, null,
                                         lookup.status() == PaymentGateway.ChargeStatus.FAILED ? "card_declined" : "payment_abandoned")
                                 .map(f -> {
-                                    sales.release(o.saleId(), o.quantity());
                                     outbox.append("OrderPaymentFailed", f);
+                                    sales.release(o.saleId(), o.quantity());
                                     afterCommit(() -> gate.giveBack(o.saleId(), o.userId(), o.quantity()));
                                     return true;
                                 })
@@ -319,11 +324,14 @@ public class OrderService {
                     for (Order o : stale) {
                         orders.transition(o.id(), OrderStatus.RESERVED, OrderStatus.EXPIRED, null, "reservation_timeout")
                                 .ifPresent(e -> {
-                                    sales.release(o.saleId(), o.quantity());
                                     outbox.append("OrderExpired", e);
                                     expired.add(o);
                                 });
                     }
+                    // one update per sale, last and in a fixed order (no deadlocks between instances)
+                    var perSale = new java.util.TreeMap<Long, Integer>();
+                    expired.forEach(o -> perSale.merge(o.saleId(), o.quantity(), Integer::sum));
+                    perSale.forEach(sales::release);
                     afterCommit(() -> expired.forEach(o -> gate.giveBack(o.saleId(), o.userId(), o.quantity())));
                     expiredCounter.increment(expired.size());
                     return stale.size();

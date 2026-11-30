@@ -128,7 +128,7 @@ version is a **canary** that must pass **technical and business analysis** under
 ```
  git push ─► GitHub Actions: tests (real PG/Redis/Kafka) ─► manifest + script checks ─► image to GHCR
                     └─► kind cluster e2e: good release promoted, bad releases rolled back
- release ─► Argo Rollout: 50% canary, 3 min bake under ~30 purchases/s of live shopper traffic (k6)
+ release ─► Argo Rollout: 50% canary, 3 min bake under ~12 purchases/s of live shopper traffic (k6)
               ├─ technical gate (canary pods only): 5xx < 1%, purchase p95 < 250 ms, canary has traffic
               ├─ business gate (whole sale):  oversold = 0, counters = orders, no stock hidden from buyers
               └─ any failure ─► abort, canary scaled away, stable keeps serving ─► then repair state

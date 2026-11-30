@@ -34,9 +34,8 @@ CATALOG: dict[Action, ActionSpec] = {
         "Redis is not running or the gate is being bypassed"),
     Action.RESTART_KAFKA: ActionSpec(
         "medium", 0.8,
-        lambda ev: ev.components.get("kafka") != "running" or ev.metrics.get("outbox_publish_failures_per_s", 0) > 0
-        or "CONFIRMATION_LAG" in _violations(ev),
-        "Kafka is not running, outbox publishing fails, or paid orders are unconfirmed"),
+        lambda ev: ev.components.get("kafka") != "running" or ev.metrics.get("outbox_publish_failures_per_s", 0) > 0,
+        "Kafka is not running or outbox publishing fails (a backlog alone is not a broker fault)"),
     Action.ROLLBACK_RELEASE: ActionSpec(
         "medium", 0.8,
         lambda ev: bool(ev.recent_release) and bool(ev.recent_release.get("canaryInProgress"))
