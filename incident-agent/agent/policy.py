@@ -39,9 +39,9 @@ CATALOG: dict[Action, ActionSpec] = {
         "Kafka is not running, outbox publishing fails, or paid orders are unconfirmed"),
     Action.ROLLBACK_RELEASE: ActionSpec(
         "medium", 0.8,
-        lambda ev: bool(ev.recent_release) and (ev.recent_release.get("canaryInProgress")
-                                                or ev.recent_release.get("phase") == "Degraded"),
-        "a release is in progress or degraded"),
+        lambda ev: bool(ev.recent_release) and bool(ev.recent_release.get("canaryInProgress"))
+        and ev.recent_release.get("phase") != "Degraded",
+        "a canary is in flight and not already aborted"),
     Action.ESCALATE: ActionSpec("none", 0.0, lambda ev: True, "always allowed"),
 }
 

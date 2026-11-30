@@ -109,7 +109,7 @@ public class OrderService {
 
         StockGate.Decision decision = gate.tryTake(saleId, userId, quantity, sale.perUserLimit());
         if (decision == StockGate.Decision.NOT_LOADED) {
-            sales.inventory(saleId).ifPresent(inv -> gate.load(saleId, inv.available()));
+            sales.inventory(saleId).ifPresent(inv -> gate.loadIfAbsent(saleId, inv.available()));
             decision = gate.tryTake(saleId, userId, quantity, sale.perUserLimit());
         }
         switch (decision) {

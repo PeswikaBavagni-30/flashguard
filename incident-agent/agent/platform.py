@@ -127,9 +127,9 @@ class KubernetesPlatform(Platform):
                 "image": r["spec"]["template"]["spec"]["containers"][0]["image"]}
 
     def rollback_release(self) -> None:
-        # an in-flight canary is aborted (traffic back to stable); a finished release is undone
+        # only an in-flight canary is aborted here (traffic back to stable)
         if (self.recent_release() or {}).get("canaryInProgress"):
             self._kubectl("patch", "rollout", "flashsale", "--subresource=status", "--type", "merge",
                           "-p", json.dumps({"status": {"abort": True}}))
         else:
-            self._kubectl("rollout", "undo", "rollout/flashsale")
+            raise RuntimeError("no canary in flight; a finished release is reverted through git")

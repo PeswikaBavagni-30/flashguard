@@ -102,6 +102,15 @@ public class StockGate {
         redis.opsForValue().increment(stockKey(saleId), delta);
     }
 
+    /** Load only if missing: a starting pod must never overwrite a counter that live traffic is using. */
+    public void loadIfAbsent(long saleId, int available) {
+        try {
+            redis.opsForValue().setIfAbsent(stockKey(saleId), String.valueOf(available));
+        } catch (RuntimeException e) {
+            log.warn("Could not load stock for sale {} into Redis: {}", saleId, e.getMessage());
+        }
+    }
+
     /** (Re)load the Redis counter from the authoritative database value. */
     public void load(long saleId, int available) {
         try {

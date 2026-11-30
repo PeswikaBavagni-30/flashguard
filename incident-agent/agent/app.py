@@ -26,13 +26,16 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def build_engine() -> Engine:
-    app = AppClient(os.environ.get("APP_URL", "http://app:8080"), os.environ.get("ADMIN_TOKEN", "admin-dev"))
+    app = AppClient(os.environ.get("APP_URL", "http://app:8080"), os.environ.get("ADMIN_TOKEN", "admin-dev"),
+                    os.environ.get("METRICS_URL"))
     platform = (KubernetesPlatform(os.environ.get("NAMESPACE", "flashsale"))
                 if os.environ.get("PLATFORM") == "kubernetes"
                 else ComposePlatform(os.environ.get("COMPOSE_PROJECT", "flashguard")))
     use_claude = os.environ.get("DIAGNOSER", "claude") == "claude" and os.environ.get("ANTHROPIC_API_KEY")
     diagnoser = ClaudeDiagnoser() if use_claude else RuleDiagnoser()
     return Engine(app, platform, diagnoser, mode=os.environ.get("AGENT_MODE", "auto"),
+                  poll_seconds=float(os.environ.get("POLL_SECONDS", "5")),
+                  sample_seconds=float(os.environ.get("SAMPLE_SECONDS", "4")),
                   journal=os.environ.get("JOURNAL", "/data/incidents.jsonl"))
 
 

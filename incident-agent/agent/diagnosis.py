@@ -28,6 +28,14 @@ class RuleDiagnoser:
             return Diagnosis(root_cause=cause, recommended_action=action, confidence=conf, evidence=facts,
                              reasoning=why)
 
+        rel = ev.recent_release or {}
+        infra_up = all(c.get(x) == "running" for x in ("redis", "kafka", "postgres"))
+        if rel.get("canaryInProgress") and rel.get("phase") != "Degraded" and infra_up and (
+                v & {"REDIS_BEHIND", "INVENTORY_MISMATCH", "OVERSOLD"} or m.get("http_5xx_ratio", 0) > 0.02):
+            facts += [f"canary {rel.get('currentHash')} in flight", f"violations={sorted(v)}",
+                      f"5xx ratio={m.get('http_5xx_ratio')}", "all infrastructure running"]
+            return d(RootCause.BAD_RELEASE, Action.ROLLBACK_RELEASE, 0.85,
+                     "The problem appeared while a canary is taking traffic and all infrastructure is healthy.")
         if c.get("redis") not in (None, "running") or m.get("stock_gate_bypassed_per_s", 0) > 0:
             facts += [f"redis={c.get('redis')}", f"gate bypassed/s={m.get('stock_gate_bypassed_per_s')}"]
             return d(RootCause.STOCK_GATE_UNAVAILABLE, Action.RESTART_REDIS, 0.9,

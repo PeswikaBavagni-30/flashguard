@@ -56,6 +56,10 @@ spec:
             - { name: APP_URL, value: "http://flashsale:8080" }
             - { name: ADMIN_TOKEN, valueFrom: { secretKeyRef: { name: flashsale-secrets, key: ADMIN_TOKEN } } }
             - { name: PLATFORM, value: kubernetes }
+            - name: METRICS_URL      # all pods, via Prometheus (scraped every 10 s: sample wider than that)
+              value: 'http://kube-prometheus-stack-prometheus.monitoring:9090/federate?match[]={job="flashsale"}'
+            - { name: POLL_SECONDS, value: "12" }
+            - { name: SAMPLE_SECONDS, value: "25" }
             - { name: NAMESPACE, value: flashsale }
             - { name: AGENT_MODE, value: auto }
             - { name: DIAGNOSER, value: claude }

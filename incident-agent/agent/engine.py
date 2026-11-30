@@ -24,6 +24,7 @@ class Detector:
         self._prev_metrics: dict[str, float] | None = None
         self._prev_t = 0.0
         self._prev_signals: set[str] = set()
+        self.last_raw: set[str] = set()
 
     def raw_signals(self) -> set[str]:
         signals: set[str] = set()
@@ -54,16 +55,17 @@ class Detector:
     def poll(self) -> set[str]:
         current = self.raw_signals()
         confirmed = current & self._prev_signals
-        self._prev_signals = current
+        self._prev_signals = self.last_raw = current
         return confirmed
 
 
 class Engine:
     def __init__(self, app: AppClient, platform: Platform, diagnoser, mode: str = "auto",
-                 poll_seconds: float = 5.0, journal: str | None = None, verify_timeout: float = 150.0):
+                 poll_seconds: float = 5.0, journal: str | None = None, sample_seconds: float = 4.0,
+                 verify_timeout: float = 150.0):
         self.app, self.platform, self.diagnoser, self.mode = app, platform, diagnoser, mode
         self.detector = Detector(app)
-        self.collector = EvidenceCollector(app, platform)
+        self.collector = EvidenceCollector(app, platform, sample_seconds)
         self.poll_seconds, self.verify_timeout = poll_seconds, verify_timeout
         self.incidents: list[Incident] = []
         self.journal = Path(journal) if journal else None
@@ -71,11 +73,13 @@ class Engine:
         self._approved = threading.Event()
         self._cooldown_until = 0.0
         self._stop = threading.Event()
+        self.armed = False
+        self._clean_polls = 0
 
     # ------------------------------------------------------------------ loop
 
     def active(self) -> Incident | None:
-        return next((i for i in self.incidents if i.status in ("open", "awaiting_approval", "recovering",
+        return next((i for i in self.incidents if i.status in ("open", "awaiting_approval", "recovering", "failed",
                                                                 "escalated")), None)
 
     def run_forever(self) -> None:
@@ -91,9 +95,14 @@ class Engine:
 
     def tick(self) -> None:
         signals = self.detector.poll()
+        if not self.armed:
+            # never act on a system not yet seen healthy: during a cold boot everything looks broken
+            self._clean_polls = 0 if self.detector.last_raw else self._clean_polls + 1
+            self.armed = self._clean_polls >= 2
+            return
         current = self.active()
         if current is not None:
-            if current.status == "escalated" and not signals:
+            if current.status in ("escalated", "failed") and not signals:
                 current.status, current.resolved_at = "resolved", time.time()
                 current.log("signals cleared after escalation (resolved by a human)")
                 self._persist(current)
@@ -104,7 +113,7 @@ class Engine:
 
     def submit_alerts(self, names: list[str]) -> Incident | None:
         """Alertmanager webhook entry point (Kubernetes); same pipeline as polling."""
-        if self.active() is not None or not names:
+        if not self.armed or self.active() is not None or not names:
             return None
         return self.handle(sorted(set(names)))
 

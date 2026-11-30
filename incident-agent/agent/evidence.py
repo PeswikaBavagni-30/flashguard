@@ -31,7 +31,10 @@ def parse_prometheus(text: str) -> dict[str, float]:
 
 
 class AppClient:
-    def __init__(self, base_url: str, admin_token: str):
+    def __init__(self, base_url: str, admin_token: str, metrics_url: str | None = None):
+        # several pods: scraping through the Service alternates between them, so rates would compare
+        # different pods. Prometheus federation returns every pod; parse_prometheus sums them.
+        self.metrics_url = metrics_url or "/actuator/prometheus"
         self.http = httpx.Client(base_url=base_url, timeout=10, headers={"X-Admin-Token": admin_token})
 
     def business_health(self) -> list[dict]:
@@ -40,7 +43,7 @@ class AppClient:
         return r.json()
 
     def metrics(self) -> dict[str, float]:
-        return parse_prometheus(self.http.get("/actuator/prometheus").text)
+        return parse_prometheus(self.http.get(self.metrics_url).raise_for_status().text)
 
     def resync_gate(self, sale_id: int, attempts: int = 10) -> dict:
         """503 means the service has not reconnected to Redis yet: wait and retry rather than guess."""

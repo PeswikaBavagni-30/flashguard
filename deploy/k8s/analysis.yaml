@@ -9,8 +9,9 @@ spec:
     - name: canary-hash
   metrics:
     - name: canary-receives-traffic        # no traffic = no evidence: inconclusive, not a pass
+      initialDelay: 60s      # JVM warm-up and a full rate window
       interval: 20s
-      count: 9
+      count: 5
       failureLimit: 2
       successCondition: result[0] >= 0.5
       provider:
@@ -19,8 +20,9 @@ spec:
           query: |
             sum(rate(http_server_requests_seconds_count{namespace="flashsale",rollouts_pod_template_hash="{{args.canary-hash}}"}[1m])) or vector(0)
     - name: canary-5xx-ratio
+      initialDelay: 60s      # JVM warm-up and a full rate window
       interval: 20s
-      count: 9
+      count: 5
       failureLimit: 1
       successCondition: result[0] < 0.01
       provider:
@@ -31,8 +33,9 @@ spec:
             /
             (sum(rate(http_server_requests_seconds_count{namespace="flashsale",rollouts_pod_template_hash="{{args.canary-hash}}"}[1m])) > 0 or vector(1))
     - name: canary-purchase-p95-seconds
+      initialDelay: 60s      # JVM warm-up and a full rate window
       interval: 20s
-      count: 9
+      count: 5
       failureLimit: 1
       successCondition: result[0] < 0.25
       provider:

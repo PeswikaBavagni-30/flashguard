@@ -67,7 +67,7 @@ public class SaleService {
         out.put("redisBefore", before);
         if (before == null) {                          // key really gone (Redis restarted empty): load, then correct
             int available = inventory(saleId).available();
-            gate.load(saleId, available);
+            gate.loadIfAbsent(saleId, available);
             out.put("loaded", available);
         }
         int drift = Integer.MIN_VALUE;
@@ -91,11 +91,11 @@ public class SaleService {
         }
     }
 
-    /** After a restart (or a Redis flush) the gate is rebuilt from the database. */
+    /** Missing counters (Redis flush) are rebuilt from the database; existing ones are left alone. */
     @EventListener(ApplicationReadyEvent.class)
     public void warmStockGate() {
         for (Sale s : sales.activeSales(Instant.now())) {
-            sales.inventory(s.id()).ifPresent(inv -> gate.load(s.id(), inv.available()));
+            sales.inventory(s.id()).ifPresent(inv -> gate.loadIfAbsent(s.id(), inv.available()));
         }
     }
 }

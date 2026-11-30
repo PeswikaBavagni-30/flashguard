@@ -23,6 +23,11 @@ good_image=$(kubectl -n $NS get rollout flashsale -o jsonpath='{.spec.template.s
 good_version=${good_image##*:}
 echo "==> stable version: $good_version; shipping a canary with $FAULT"
 
+# Pause the incident agent so the drill measures the release gates alone (it would abort the canary or
+# repair the drift itself).
+kubectl -n $NS scale deploy/incident-agent --replicas=0 >/dev/null
+trap 'kubectl -n $NS scale deploy/incident-agent --replicas=1 >/dev/null' EXIT
+
 start=$SECONDS
 set +e
 SKIP_BUILD=1 IMAGE_REPO=${good_image%:*} deploy/scripts/release.sh "$good_version" "$FAULT"
@@ -43,7 +48,7 @@ SKIP_BUILD=1 IMAGE_REPO=${good_image%:*} deploy/scripts/release.sh "$good_versio
 echo "==> repairing state: resync the stock gate for sales reporting REDIS_BEHIND"
 for sale in $(admin_call GET /api/admin/business-health | $PY -c '
 import json, sys
-print(" ".join(str(r["saleId"]) for r in json.load(sys.stdin) if "REDIS_BEHIND" in r["violations"]))'); do
+print(" ".join(str(r["saleId"]) for r in json.load(sys.stdin) if "REDIS_BEHIND" in r["violations"]))' | tr -d '\r'); do
   echo "   sale $sale: $(admin_call POST "/api/sales/$sale/resync-gate")"
 done
 

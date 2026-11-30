@@ -81,3 +81,34 @@ def test_metric_parsing_and_rates():
 def test_docker_log_demux():
     frame = b"\x01\x00\x00\x00\x00\x00\x00\x06hello\n"
     assert demux_docker_logs(frame * 2) == "hello\nhello\n"
+
+
+def test_drift_during_a_canary_blames_the_release():
+    e = ev(["REDIS_BEHIND"], release={"canaryInProgress": True, "phase": "Progressing"})
+    d = rules.diagnose(e)
+    assert d.root_cause == RootCause.BAD_RELEASE and decide(d, e).action == Action.ROLLBACK_RELEASE
+
+
+class _App:
+    broken = True
+
+    def business_health(self):
+        if self.broken:
+            raise RuntimeError("booting")
+        return [{"saleId": 1, "violations": []}]
+
+    def metrics(self):
+        return {}
+
+
+def test_agent_never_acts_before_it_has_seen_a_healthy_system():
+    from agent.engine import Engine
+    app = _App()
+    e = Engine(app, None, rules)
+    for _ in range(5):
+        e.tick()
+    assert e.incidents == [] and not e.armed and e.submit_alerts(["X"]) is None
+    app.broken = False
+    for _ in range(3):
+        e.tick()
+    assert e.armed

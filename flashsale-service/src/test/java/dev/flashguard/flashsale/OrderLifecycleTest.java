@@ -112,6 +112,15 @@ class OrderLifecycleTest extends IntegrationTestBase {
     }
 
     @Test
+    void podStartNeverOverwritesALiveCounter() {
+        Sale sale = newSale(10, 5);
+        String key = "sale:" + sale.id() + ":stock";
+        redis.opsForValue().decrement(key);               // a purchase in flight holds one token
+        saleService.warmStockGate();                      // another pod starts right now
+        assertThat(redis.opsForValue().get(key)).isEqualTo("9");
+    }
+
+    @Test
     void resyncDoesNotCancelAPurchaseInFlight() {
         Sale sale = newSale(10, 5);
         redis.opsForValue().increment("sale:" + sale.id() + ":stock", 4);     // real drift: Redis 4 ahead
