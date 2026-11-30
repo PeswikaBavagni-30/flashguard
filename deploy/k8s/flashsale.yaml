@@ -37,6 +37,7 @@ spec:
       labels: { app: flashsale }
     spec:
       terminationGracePeriodSeconds: 30
+      enableServiceLinks: false   # no docker-style REDIS_PORT=tcp://... env vars overriding app config
       containers:
         - name: app
           image: flashguard/flashsale-service:dev   # set by scripts/release.sh

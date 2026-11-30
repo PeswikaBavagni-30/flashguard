@@ -46,6 +46,7 @@ spec:
       labels: { app: incident-agent }
     spec:
       serviceAccountName: incident-agent
+      enableServiceLinks: false   # no docker-style REDIS_PORT=tcp://... env vars overriding app config
       containers:
         - name: agent
           image: flashguard/incident-agent:dev

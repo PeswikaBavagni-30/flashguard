@@ -55,3 +55,7 @@ kubeEtcd: { enabled: false }
 kubeControllerManager: { enabled: false }
 kubeScheduler: { enabled: false }
 kubeProxy: { enabled: false }
+
+# Docker Desktop's node is not a shared mount: node-exporter can't mount the host root there
+prometheus-node-exporter:
+  hostRootFsMount: { enabled: false }

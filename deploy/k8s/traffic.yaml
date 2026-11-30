@@ -10,6 +10,7 @@ spec:
     metadata:
       labels: { app: shopper-traffic }
     spec:
+      enableServiceLinks: false   # no docker-style REDIS_PORT=tcp://... env vars overriding app config
       initContainers:   # wait for the service, so k6 setup() can create its sale
         - name: wait-for-flashsale
           image: busybox:1.37
